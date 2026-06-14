@@ -268,13 +268,21 @@ def main(argv=None):
     schema = args.schema or cfg["schema"]
     os.makedirs(args.out, exist_ok=True)
 
-    token = get_access_token(cfg)
+    try:
+        token = get_access_token(cfg)
+    except Exception as exc:
+        print(f"ERROR: failed to obtain Azure access token: {exc}", file=sys.stderr)
+        sys.exit(3)
 
     exit_code = 0
     missing_tables = []
     truncated_tables = []
     for table, where in entries:
-        conn = build_connection(cfg["server"], cfg["database"], token, driver)
+        try:
+            conn = build_connection(cfg["server"], cfg["database"], token, driver)
+        except Exception as exc:
+            print(f"ERROR: failed to connect to Azure SQL: {exc}", file=sys.stderr)
+            sys.exit(3)
         try:
             try:
                 columns, rows, truncated = fetch_table(conn, schema, table, where, args.max_rows)

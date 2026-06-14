@@ -150,3 +150,52 @@ def test_real_run_exits_5_on_missing_table_but_writes_others(monkeypatch, tmp_pa
     assert rc == 5
     assert (tmp_path / "good.sql").exists()
     assert not (tmp_path / "missing.sql").exists()
+
+
+def test_real_run_exits_3_on_token_failure(monkeypatch, tmp_path, capsys):
+    env = {
+        "AZURE_SQL_SERVER": "srv", "AZURE_SQL_DATABASE": "db",
+        "AZURE_SQL_USERNAME": "u", "AZURE_SQL_PASSWORD": "p",
+        "AZURE_TENANT_ID": "tid",
+    }
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    import fetch_ref_data as f
+    monkeypatch.setattr(f, "detect_odbc_driver", lambda: "ODBC Driver 18 for SQL Server")
+
+    def _boom(_cfg):
+        raise RuntimeError("AD password expired")
+    monkeypatch.setattr(f, "get_access_token", _boom)
+
+    import pytest
+    with pytest.raises(SystemExit) as ei:
+        f.main(["--tables", "users", "--out", str(tmp_path)])
+    assert ei.value.code == 3
+    err = capsys.readouterr().err
+    assert "failed to obtain Azure access token" in err
+    assert "AD password expired" in err
+
+
+def test_real_run_exits_3_on_connection_failure(monkeypatch, tmp_path, capsys):
+    env = {
+        "AZURE_SQL_SERVER": "srv", "AZURE_SQL_DATABASE": "db",
+        "AZURE_SQL_USERNAME": "u", "AZURE_SQL_PASSWORD": "p",
+        "AZURE_TENANT_ID": "tid",
+    }
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    import fetch_ref_data as f
+    monkeypatch.setattr(f, "detect_odbc_driver", lambda: "ODBC Driver 18 for SQL Server")
+    monkeypatch.setattr(f, "get_access_token", lambda cfg: "TOKEN")
+
+    def _boom(*a, **kw):
+        raise RuntimeError("network unreachable")
+    monkeypatch.setattr(f, "build_connection", _boom)
+
+    import pytest
+    with pytest.raises(SystemExit) as ei:
+        f.main(["--tables", "users", "--out", str(tmp_path)])
+    assert ei.value.code == 3
+    err = capsys.readouterr().err
+    assert "failed to connect to Azure SQL" in err
+    assert "network unreachable" in err
