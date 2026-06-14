@@ -38,6 +38,25 @@ def validate_env(environ=None):
     }
 
 
+def detect_odbc_driver():
+    """Return 'ODBC Driver 18 for SQL Server' if installed, else None.
+
+    Returns None if pyodbc itself is not importable (deps missing is a
+    separate failure mode handled by the caller).
+    """
+    try:
+        import pyodbc
+    except ImportError:
+        return None
+    if pyodbc is None:  # monkeypatched-None case
+        return None
+    target = "ODBC Driver 18 for SQL Server"
+    for d in pyodbc.drivers():
+        if d == target:
+            return d
+    return None
+
+
 def _build_parser():
     p = argparse.ArgumentParser(
         prog="fetch_ref_data.py",
