@@ -33,3 +33,21 @@ def test_rejects_non_where_after_colon(tmp_path):
 def test_missing_file_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         f.parse_whitelist(str(tmp_path / "nope.txt"))
+
+
+def test_rejects_invalid_table_name(tmp_path):
+    import pytest
+    p = tmp_path / "bad.txt"
+    p.write_text("good\nev!l\n")
+    with pytest.raises(ValueError) as ei:
+        f.parse_whitelist(str(p))
+    assert "ev!l" in str(ei.value)
+
+
+def test_rejects_blank_table_name(tmp_path):
+    import pytest
+    p = tmp_path / "bad.txt"
+    p.write_text(":WHERE 1=1\n")
+    with pytest.raises(ValueError) as ei:
+        f.parse_whitelist(str(p))
+    assert "blank" in str(ei.value).lower() or "empty" in str(ei.value).lower()

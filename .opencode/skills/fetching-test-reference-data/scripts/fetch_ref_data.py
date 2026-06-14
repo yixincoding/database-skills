@@ -9,6 +9,8 @@ import decimal
 import itertools
 import math
 import os
+import re
+import sys
 
 
 REQUIRED_ENV = [
@@ -18,6 +20,25 @@ REQUIRED_ENV = [
     "AZURE_SQL_PASSWORD",
     "AZURE_TENANT_ID",
 ]
+
+INSERT_BATCH = 500
+
+
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def validate_identifier(name, kind="table"):
+    """Reject anything that isn't a plain SQL identifier.
+
+    Reference/lookup table and schema names are simple identifiers in practice.
+    Rejecting garbage here prevents bizarre SQL errors and injection via
+    bracket-quoting (T-SQL escapes ] as ]], which we don't do).
+    """
+    if not name or not name.strip():
+        raise ValueError(f"blank {kind} name")
+    if not _IDENT_RE.match(name):
+        raise ValueError(f"invalid {kind} name: {name!r}")
+    return name
 
 
 class MissingEnvError(Exception):
@@ -86,9 +107,6 @@ def format_value(val):
     if isinstance(val, str):
         return "'" + val.replace("'", "''") + "'"
     return "'" + str(val).replace("'", "''") + "'"
-
-
-INSERT_BATCH = 500
 
 
 def batched(iterable, n):
@@ -196,6 +214,37 @@ def build_connection(server, database, access_token, driver):
     )
 
 
+def parse_whitelist(path):
+    """Parse a whitelist file into [(table, where_or_None), ...].
+
+    Each non-comment, non-blank line is either:
+      table_name
+      table_name:WHERE <sql>
+
+    A WHERE suffix must start with the literal token WHERE (case-insensitive).
+    """
+    entries = []
+    with open(path) as fh:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if ":" in line:
+                table, rest = line.split(":", 1)
+                table = table.strip()
+                rest = rest.strip()
+                if not rest.upper().startswith("WHERE"):
+                    raise ValueError(
+                        f"whitelist line {lineno}: expected WHERE after ':', got {rest!r}"
+                    )
+                validate_identifier(table)
+                entries.append((table, rest))
+            else:
+                validate_identifier(line)
+                entries.append((line, None))
+    return entries
+
+
 def _build_parser():
     p = argparse.ArgumentParser(
         prog="fetch_ref_data.py",
@@ -223,7 +272,14 @@ def _resolve_entries(args):
         wl = {}
         if os.path.exists(args.whitelist):
             wl = {t: w for t, w in parse_whitelist(args.whitelist)}
-        return [(t, wl.get(t)) for t in names]
+        result = []
+        for n in names:
+            validate_identifier(n)
+            if n not in wl:
+                print(f"WARNING: {n} is not in whitelist; fetching with no WHERE clause.",
+                      file=sys.stderr)
+            result.append((n, wl.get(n)))
+        return result
     return None  # signals "no table mode"
 
 
@@ -235,7 +291,11 @@ def main(argv=None):
             print(f"{table}\t{where or ''}")
         return 0
 
-    entries = _resolve_entries(args)
+    try:
+        entries = _resolve_entries(args)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     if entries is None:
         _build_parser().error("must specify one of --tables, --all, or --list")
 
@@ -246,7 +306,6 @@ def main(argv=None):
         return 0
 
     # ---- real run ----
-    import sys
 
     try:
         cfg = validate_env()
@@ -255,7 +314,7 @@ def main(argv=None):
         print("Export these before running:", file=sys.stderr)
         for k in REQUIRED_ENV:
             print(f"  export {k}=...", file=sys.stderr)
-        sys.exit(2)
+        return 2
 
     driver = detect_odbc_driver()
     if driver is None:
@@ -263,16 +322,21 @@ def main(argv=None):
         print("Install it:", file=sys.stderr)
         print("  macOS: brew tap microsoft/mssql-release && brew install msodbcsql18", file=sys.stderr)
         print("  Linux/Windows: https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server", file=sys.stderr)
-        sys.exit(4)
+        return 4
 
     schema = args.schema or cfg["schema"]
+    try:
+        validate_identifier(schema, kind="schema")
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     os.makedirs(args.out, exist_ok=True)
 
     try:
         token = get_access_token(cfg)
     except Exception as exc:
         print(f"ERROR: failed to obtain Azure access token: {exc}", file=sys.stderr)
-        sys.exit(3)
+        return 3
 
     exit_code = 0
     missing_tables = []
@@ -282,7 +346,7 @@ def main(argv=None):
             conn = build_connection(cfg["server"], cfg["database"], token, driver)
         except Exception as exc:
             print(f"ERROR: failed to connect to Azure SQL: {exc}", file=sys.stderr)
-            sys.exit(3)
+            return 3
         try:
             try:
                 columns, rows, truncated = fetch_table(conn, schema, table, where, args.max_rows)
@@ -309,35 +373,11 @@ def main(argv=None):
 
     if missing_tables:
         exit_code = 5
-    if truncated_tables:
-        exit_code = 6 if not missing_tables else exit_code  # 5 wins; document precedence
+    elif truncated_tables:
+        exit_code = 6
     return exit_code
 
 
-def parse_whitelist(path):
-    """Parse a whitelist file into [(table, where_or_None), ...].
-
-    Each non-comment, non-blank line is either:
-      table_name
-      table_name:WHERE <sql>
-
-    A WHERE suffix must start with the literal token WHERE (case-insensitive).
-    """
-    entries = []
-    with open(path) as fh:
-        for lineno, raw in enumerate(fh, 1):
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            if ":" in line:
-                table, rest = line.split(":", 1)
-                table = table.strip()
-                rest = rest.strip()
-                if not rest.upper().startswith("WHERE"):
-                    raise ValueError(
-                        f"whitelist line {lineno}: expected WHERE after ':', got {rest!r}"
-                    )
-                entries.append((table, rest))
-            else:
-                entries.append((line, None))
-    return entries
+if __name__ == "__main__":
+    import sys as _sys
+    _sys.exit(main())

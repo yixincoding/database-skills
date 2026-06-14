@@ -65,8 +65,6 @@ def test_real_run_writes_files_and_returns_exit_codes(monkeypatch, tmp_path, cap
     # Fake driver, token, connection
     monkeypatch.setattr(f, "detect_odbc_driver", lambda: "ODBC Driver 18 for SQL Server")
     monkeypatch.setattr(f, "get_access_token", lambda cfg: "FAKE_TOKEN")
-    fake_cursor = f.__dict__  # placeholder; replaced below via a closure
-    from tests.test_fetch import FakeCursor, FakeConn
     cur = FakeCursor(["id", "name"], [(1, "a"), (2, "b")])
     conn = FakeConn(cur)
     monkeypatch.setattr(f, "build_connection", lambda server, db, token, driver: conn)
@@ -85,10 +83,8 @@ def test_real_run_reports_missing_env_and_exits_2(monkeypatch, tmp_path, capsys)
               "AZURE_SQL_PASSWORD", "AZURE_TENANT_ID"]:
         monkeypatch.delenv(k, raising=False)
     import fetch_ref_data as f
-    import pytest
-    with pytest.raises(SystemExit) as ei:
-        f.main(["--tables", "users", "--out", str(tmp_path)])
-    assert ei.value.code == 2
+    rc = f.main(["--tables", "users", "--out", str(tmp_path)])
+    assert rc == 2
     err = capsys.readouterr().err
     assert "AZURE_SQL_SERVER" in err
 
@@ -103,10 +99,8 @@ def test_real_run_exits_4_when_driver_missing(monkeypatch, tmp_path):
         monkeypatch.setenv(k, v)
     import fetch_ref_data as f
     monkeypatch.setattr(f, "detect_odbc_driver", lambda: None)
-    import pytest
-    with pytest.raises(SystemExit) as ei:
-        f.main(["--tables", "users", "--out", str(tmp_path)])
-    assert ei.value.code == 4
+    rc = f.main(["--tables", "users", "--out", str(tmp_path)])
+    assert rc == 4
 
 
 def test_real_run_exits_6_on_truncation(monkeypatch, tmp_path):
@@ -120,7 +114,6 @@ def test_real_run_exits_6_on_truncation(monkeypatch, tmp_path):
     import fetch_ref_data as f
     monkeypatch.setattr(f, "detect_odbc_driver", lambda: "ODBC Driver 18 for SQL Server")
     monkeypatch.setattr(f, "get_access_token", lambda cfg: "T")
-    from tests.test_fetch import FakeCursor, FakeConn
     cur = FakeCursor(["id"], [(i,) for i in range(20)])
     conn = FakeConn(cur)
     monkeypatch.setattr(f, "build_connection", lambda *a, **kw: conn)
@@ -167,10 +160,8 @@ def test_real_run_exits_3_on_token_failure(monkeypatch, tmp_path, capsys):
         raise RuntimeError("AD password expired")
     monkeypatch.setattr(f, "get_access_token", _boom)
 
-    import pytest
-    with pytest.raises(SystemExit) as ei:
-        f.main(["--tables", "users", "--out", str(tmp_path)])
-    assert ei.value.code == 3
+    rc = f.main(["--tables", "users", "--out", str(tmp_path)])
+    assert rc == 3
     err = capsys.readouterr().err
     assert "failed to obtain Azure access token" in err
     assert "AD password expired" in err
@@ -192,10 +183,40 @@ def test_real_run_exits_3_on_connection_failure(monkeypatch, tmp_path, capsys):
         raise RuntimeError("network unreachable")
     monkeypatch.setattr(f, "build_connection", _boom)
 
-    import pytest
-    with pytest.raises(SystemExit) as ei:
-        f.main(["--tables", "users", "--out", str(tmp_path)])
-    assert ei.value.code == 3
+    rc = f.main(["--tables", "users", "--out", str(tmp_path)])
+    assert rc == 3
     err = capsys.readouterr().err
     assert "failed to connect to Azure SQL" in err
     assert "network unreachable" in err
+
+
+def test_script_runs_as_main_process(tmp_path):
+    import subprocess
+    import sys
+    script_dir = os.path.join(
+        os.path.dirname(__file__), "..",
+        ".opencode", "skills", "fetching-test-reference-data", "scripts",
+    )
+    script = os.path.join(script_dir, "fetch_ref_data.py")
+    fix = os.path.join(os.path.dirname(__file__), "fixtures", "whitelist_sample.txt")
+    result = subprocess.run(
+        [sys.executable, script, "--list", "--whitelist", fix],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "users" in result.stdout
+    assert "ref_countries" in result.stdout
+
+
+def test_tables_warns_on_non_whitelisted_name(monkeypatch, tmp_path, capsys):
+    import fetch_ref_data as f
+    wl = tmp_path / "wl.txt"
+    wl.write_text("users\n")
+    monkeypatch.delenv("AZURE_SQL_SERVER", raising=False)
+    # dry-run so no DB needed
+    rc = f.main(["--dry-run", "--tables", "users,unknown_tbl",
+                 "--whitelist", str(wl), "--out", str(tmp_path)])
+    err = capsys.readouterr().err
+    assert "unknown_tbl" in err
+    assert "not in whitelist" in err
+    assert rc == 0
