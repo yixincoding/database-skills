@@ -3,3 +3,73 @@ into H2-compatible INSERT files for SpringBoot e2e tests.
 
 See SKILL.md for the agent workflow that drives this script.
 """
+import argparse
+import os
+
+
+def _build_parser():
+    p = argparse.ArgumentParser(
+        prog="fetch_ref_data.py",
+        description="Fetch reference tables from Azure SQL into H2 INSERT files.",
+    )
+    p.add_argument("--tables", help="Comma-separated table names (overrides WHERE lookup).")
+    p.add_argument("--all", action="store_true", help="Fetch every table in the whitelist.")
+    p.add_argument("--list", action="store_true", help="Print whitelist tables and exit.")
+    p.add_argument("--out", default=".", help="Output directory for <table>.sql files.")
+    p.add_argument("--whitelist", default="src/test/resources/refdata/whitelist.txt",
+                   help="Path to whitelist file.")
+    p.add_argument("--max-rows", type=int, default=50000, help="Row cap per table.")
+    p.add_argument("--schema", default=None, help="DB schema (default: AZURE_SQL_SCHEMA or dbo).")
+    p.add_argument("--dry-run", action="store_true",
+                   help="Print the fetch plan without connecting.")
+    return p
+
+
+def _resolve_entries(args):
+    """Return list of (table, where_or_None). Raises if whitelist missing when needed."""
+    if args.all:
+        return parse_whitelist(args.whitelist)
+    if args.tables:
+        names = [t.strip() for t in args.tables.split(",") if t.strip()]
+        wl = {}
+        if os.path.exists(args.whitelist):
+            wl = {t: w for t, w in parse_whitelist(args.whitelist)}
+        return [(t, wl.get(t)) for t in names]
+    return None  # signals "no table mode"
+
+
+def main(argv=None):
+    args = _build_parser().parse_args(argv)
+
+    if args.list:
+        for table, where in parse_whitelist(args.whitelist):
+            print(f"{table}\t{where or ''}")
+        return 0
+
+    entries = _resolve_entries(args)
+    if entries is None:
+        _build_parser().error("must specify one of --tables, --all, or --list")
+
+    if args.dry_run:
+        for table, where in entries:
+            print(f"WOULD FETCH {table} WHERE={where or '(none)'} "
+                  f"-> {os.path.join(args.out, table + '.sql')}")
+        return 0
+
+    # Real-run path is implemented in later tasks.
+    raise NotImplementedError("real fetch not implemented yet")
+
+
+def parse_whitelist(path):  # STUB — replaced by full impl in Task 3
+    entries = []
+    with open(path) as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if ":" in line:
+                table, rest = line.split(":", 1)
+                entries.append((table.strip(), rest.strip()))
+            else:
+                entries.append((line, None))
+    return entries
