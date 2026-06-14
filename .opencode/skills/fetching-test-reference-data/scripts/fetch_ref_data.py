@@ -126,6 +126,40 @@ def generate_sql(table, columns, rows, source_meta):
     return "\n".join(lines) + "\n"
 
 
+class TableNotFound(Exception):
+    def __init__(self, table):
+        super().__init__(f"table not found in database: {table}")
+        self.table = table
+
+
+def fetch_table(conn, schema, table, where, max_rows):
+    """SELECT * from [schema].[table] (+ WHERE) via conn.cursor().
+
+    Returns (columns, rows, truncated_bool). Raises TableNotFound if the
+    database rejects the object name.
+    """
+    cursor = conn.cursor()
+    sql = f"SELECT * FROM [{schema}].[{table}]"
+    if where:
+        sql += " " + where
+    try:
+        cursor.execute(sql)
+    except Exception as exc:  # pyodbc.ProgrammingError at runtime
+        msg = str(exc).lower()
+        if "invalid object name" in msg or "does not exist" in msg:
+            raise TableNotFound(table) from exc
+        raise
+    columns = [d[0] for d in cursor.description]
+    rows = []
+    truncated = False
+    for i, row in enumerate(cursor):
+        if i >= max_rows:
+            truncated = True
+            break
+        rows.append(tuple(row))
+    return columns, rows, truncated
+
+
 def _build_parser():
     p = argparse.ArgumentParser(
         prog="fetch_ref_data.py",
