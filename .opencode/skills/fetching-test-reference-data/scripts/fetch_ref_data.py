@@ -7,6 +7,37 @@ import argparse
 import os
 
 
+REQUIRED_ENV = [
+    "AZURE_SQL_SERVER",
+    "AZURE_SQL_DATABASE",
+    "AZURE_SQL_USERNAME",
+    "AZURE_SQL_PASSWORD",
+    "AZURE_TENANT_ID",
+]
+
+
+class MissingEnvError(Exception):
+    def __init__(self, missing):
+        super().__init__(f"missing required env vars: {', '.join(missing)}")
+        self.missing = list(missing)
+
+
+def validate_env(environ=None):
+    """Return a config dict, or raise MissingEnvError listing the missing keys."""
+    environ = environ if environ is not None else os.environ
+    missing = [k for k in REQUIRED_ENV if not environ.get(k)]
+    if missing:
+        raise MissingEnvError(missing)
+    return {
+        "server": environ["AZURE_SQL_SERVER"],
+        "database": environ["AZURE_SQL_DATABASE"],
+        "username": environ["AZURE_SQL_USERNAME"],
+        "password": environ["AZURE_SQL_PASSWORD"],
+        "tenant": environ["AZURE_TENANT_ID"],
+        "schema": environ.get("AZURE_SQL_SCHEMA") or "dbo",
+    }
+
+
 def _build_parser():
     p = argparse.ArgumentParser(
         prog="fetch_ref_data.py",
