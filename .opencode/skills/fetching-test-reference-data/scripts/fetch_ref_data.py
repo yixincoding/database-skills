@@ -6,6 +6,7 @@ See SKILL.md for the agent workflow that drives this script.
 import argparse
 import datetime
 import decimal
+import itertools
 import math
 import os
 
@@ -85,6 +86,44 @@ def format_value(val):
     if isinstance(val, str):
         return "'" + val.replace("'", "''") + "'"
     return "'" + str(val).replace("'", "''") + "'"
+
+
+INSERT_BATCH = 500
+
+
+def batched(iterable, n):
+    """Yield successive lists of length n from iterable."""
+    it = iter(iterable)
+    while True:
+        chunk = list(itertools.islice(it, n))
+        if not chunk:
+            return
+        yield chunk
+
+
+def generate_sql(table, columns, rows, source_meta):
+    """Render INSERT statements for one table as a single SQL string.
+
+    Multi-row INSERTs are batched at INSERT_BATCH rows per statement.
+    Empty tables emit a header-only file with '-- 0 rows'.
+    """
+    where = source_meta.get("where")
+    lines = [
+        f"-- Generated from {source_meta['source']} at {source_meta['timestamp']}. Rows: {len(rows)}.",
+        f"-- Source WHERE: {where if where else '(none)'}",
+    ]
+    if not rows:
+        lines.append("-- 0 rows")
+        return "\n".join(lines) + "\n"
+    col_list = ", ".join(columns)
+    for batch in batched(rows, INSERT_BATCH):
+        values_lines = [
+            "  (" + ", ".join(format_value(v) for v in row) + ")"
+            for row in batch
+        ]
+        lines.append(f"INSERT INTO {table} ({col_list}) VALUES")
+        lines.append(",\n".join(values_lines) + ";")
+    return "\n".join(lines) + "\n"
 
 
 def _build_parser():
