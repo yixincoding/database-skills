@@ -3,6 +3,18 @@ import fetch_ref_data as f
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures", "whitelist_sample.txt")
 
+from tests.test_fetch import FakeCursor, FakeConn
+
+
+class FakeConnThatFails(FakeConn):
+    def __init__(self):
+        super().__init__(FakeCursor(["id"], [], fail_table=True))
+
+
+class FakeConnSimple(FakeConn):
+    def __init__(self, rows):
+        super().__init__(FakeCursor(["id", "name"], rows))
+
 
 def test_list_prints_whitelist_no_env_no_db(capsys, monkeypatch):
     # Ensure no env vars / no DB needed for --list
@@ -37,3 +49,104 @@ def test_requires_one_mode(monkeypatch):
     import pytest
     with pytest.raises(SystemExit):
         f.main([])
+
+
+def test_real_run_writes_files_and_returns_exit_codes(monkeypatch, tmp_path, capsys):
+    env = {
+        "AZURE_SQL_SERVER": "srv", "AZURE_SQL_DATABASE": "db",
+        "AZURE_SQL_USERNAME": "u", "AZURE_SQL_PASSWORD": "p",
+        "AZURE_TENANT_ID": "tid",
+    }
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+
+    import fetch_ref_data as f
+
+    # Fake driver, token, connection
+    monkeypatch.setattr(f, "detect_odbc_driver", lambda: "ODBC Driver 18 for SQL Server")
+    monkeypatch.setattr(f, "get_access_token", lambda cfg: "FAKE_TOKEN")
+    fake_cursor = f.__dict__  # placeholder; replaced below via a closure
+    from tests.test_fetch import FakeCursor, FakeConn
+    cur = FakeCursor(["id", "name"], [(1, "a"), (2, "b")])
+    conn = FakeConn(cur)
+    monkeypatch.setattr(f, "build_connection", lambda server, db, token, driver: conn)
+
+    out = tmp_path / "out"
+    rc = f.main(["--tables", "users", "--out", str(out), "--schema", "dbo"])
+
+    assert rc == 0
+    written = (out / "users.sql").read_text()
+    assert "INSERT INTO users (id, name) VALUES" in written
+    assert "Rows: 2" in written
+
+
+def test_real_run_reports_missing_env_and_exits_2(monkeypatch, tmp_path, capsys):
+    for k in ["AZURE_SQL_SERVER", "AZURE_SQL_DATABASE", "AZURE_SQL_USERNAME",
+              "AZURE_SQL_PASSWORD", "AZURE_TENANT_ID"]:
+        monkeypatch.delenv(k, raising=False)
+    import fetch_ref_data as f
+    import pytest
+    with pytest.raises(SystemExit) as ei:
+        f.main(["--tables", "users", "--out", str(tmp_path)])
+    assert ei.value.code == 2
+    err = capsys.readouterr().err
+    assert "AZURE_SQL_SERVER" in err
+
+
+def test_real_run_exits_4_when_driver_missing(monkeypatch, tmp_path):
+    env = {
+        "AZURE_SQL_SERVER": "srv", "AZURE_SQL_DATABASE": "db",
+        "AZURE_SQL_USERNAME": "u", "AZURE_SQL_PASSWORD": "p",
+        "AZURE_TENANT_ID": "tid",
+    }
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    import fetch_ref_data as f
+    monkeypatch.setattr(f, "detect_odbc_driver", lambda: None)
+    import pytest
+    with pytest.raises(SystemExit) as ei:
+        f.main(["--tables", "users", "--out", str(tmp_path)])
+    assert ei.value.code == 4
+
+
+def test_real_run_exits_6_on_truncation(monkeypatch, tmp_path):
+    env = {
+        "AZURE_SQL_SERVER": "srv", "AZURE_SQL_DATABASE": "db",
+        "AZURE_SQL_USERNAME": "u", "AZURE_SQL_PASSWORD": "p",
+        "AZURE_TENANT_ID": "tid",
+    }
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    import fetch_ref_data as f
+    monkeypatch.setattr(f, "detect_odbc_driver", lambda: "ODBC Driver 18 for SQL Server")
+    monkeypatch.setattr(f, "get_access_token", lambda cfg: "T")
+    from tests.test_fetch import FakeCursor, FakeConn
+    cur = FakeCursor(["id"], [(i,) for i in range(20)])
+    conn = FakeConn(cur)
+    monkeypatch.setattr(f, "build_connection", lambda *a, **kw: conn)
+    rc = f.main(["--tables", "t", "--out", str(tmp_path), "--max-rows", "5"])
+    assert rc == 6
+
+
+def test_real_run_exits_5_on_missing_table_but_writes_others(monkeypatch, tmp_path):
+    env = {
+        "AZURE_SQL_SERVER": "srv", "AZURE_SQL_DATABASE": "db",
+        "AZURE_SQL_USERNAME": "u", "AZURE_SQL_PASSWORD": "p",
+        "AZURE_TENANT_ID": "tid",
+    }
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    import fetch_ref_data as f
+
+    conns = iter([
+        FakeConnThatFails(),       # for "missing"
+        FakeConnSimple([(1, "a")]),  # for "good"
+    ])
+    monkeypatch.setattr(f, "detect_odbc_driver", lambda: "ODBC Driver 18 for SQL Server")
+    monkeypatch.setattr(f, "get_access_token", lambda cfg: "T")
+    monkeypatch.setattr(f, "build_connection", lambda *a, **kw: next(conns))
+
+    rc = f.main(["--tables", "missing,good", "--out", str(tmp_path)])
+    assert rc == 5
+    assert (tmp_path / "good.sql").exists()
+    assert not (tmp_path / "missing.sql").exists()

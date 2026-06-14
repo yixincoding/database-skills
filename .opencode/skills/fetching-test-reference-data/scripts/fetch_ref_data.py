@@ -160,6 +160,42 @@ def fetch_table(conn, schema, table, where, max_rows):
     return columns, rows, truncated
 
 
+def get_access_token(cfg):
+    """Obtain an Azure AD access token for Azure SQL via UsernamePasswordCredential.
+
+    Uses Azure China Cloud authority (login.partner.microsoftonline.cn).
+    Returns the token string suitable for pyodbc's `attrs_before` / token auth.
+    """
+    from azure.identity import UsernamePasswordCredential, AzureAuthorityHosts
+    credential = UsernamePasswordCredential(
+        client_id="https://database.windows.net/.default",
+        username=cfg["username"],
+        password=cfg["password"],
+        authority_host=AzureAuthorityHosts.AZURE_CHINA,
+        tenant_id=cfg["tenant"],
+    )
+    token = credential.get_token("https://database.chinacloudapi.cn/.default")
+    return token.token
+
+
+def build_connection(server, database, access_token, driver):
+    """Open a pyodbc connection to Azure SQL using a token."""
+    import pyodbc
+    # ODBC with access token: encode token and pass via AttributesBefore
+    token_bytes = access_token.encode("utf-16-le")
+    connection_string = (
+        f"DRIVER={{{driver}}};"
+        f"SERVER={server};"
+        f"DATABASE={database};"
+        "Encrypt=yes;TrustServerCertificate=no;"
+    )
+    SQL_COPT_SS_ACCESS_TOKEN = 1256  # documented constant from msodbcsql
+    return pyodbc.connect(
+        connection_string,
+        attrs_before={SQL_COPT_SS_ACCESS_TOKEN: token_bytes},
+    )
+
+
 def _build_parser():
     p = argparse.ArgumentParser(
         prog="fetch_ref_data.py",
@@ -209,8 +245,65 @@ def main(argv=None):
                   f"-> {os.path.join(args.out, table + '.sql')}")
         return 0
 
-    # Real-run path is implemented in later tasks.
-    raise NotImplementedError("real fetch not implemented yet")
+    # ---- real run ----
+    import sys
+
+    try:
+        cfg = validate_env()
+    except MissingEnvError as exc:
+        print("ERROR: missing required env vars: " + ", ".join(exc.missing), file=sys.stderr)
+        print("Export these before running:", file=sys.stderr)
+        for k in REQUIRED_ENV:
+            print(f"  export {k}=...", file=sys.stderr)
+        sys.exit(2)
+
+    driver = detect_odbc_driver()
+    if driver is None:
+        print("ERROR: ODBC Driver 18 for SQL Server not found.", file=sys.stderr)
+        print("Install it:", file=sys.stderr)
+        print("  macOS: brew tap microsoft/mssql-release && brew install msodbcsql18", file=sys.stderr)
+        print("  Linux/Windows: https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server", file=sys.stderr)
+        sys.exit(4)
+
+    schema = args.schema or cfg["schema"]
+    os.makedirs(args.out, exist_ok=True)
+
+    token = get_access_token(cfg)
+
+    exit_code = 0
+    missing_tables = []
+    truncated_tables = []
+    for table, where in entries:
+        conn = build_connection(cfg["server"], cfg["database"], token, driver)
+        try:
+            try:
+                columns, rows, truncated = fetch_table(conn, schema, table, where, args.max_rows)
+            except TableNotFound as exc:
+                print(f"WARNING: {exc}", file=sys.stderr)
+                missing_tables.append(table)
+                continue
+            source_meta = {
+                "source": f"{cfg['server']}/{cfg['database']}.{schema}.{table}",
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "where": where,
+            }
+            sql = generate_sql(table, columns, rows, source_meta)
+            out_path = os.path.join(args.out, table + ".sql")
+            with open(out_path, "w") as fh:
+                fh.write(sql)
+            print(f"{table}: {len(rows)} rows -> {out_path}")
+            if truncated:
+                print(f"WARNING: {table} exceeded --max-rows ({args.max_rows}); truncated.",
+                      file=sys.stderr)
+                truncated_tables.append(table)
+        finally:
+            conn.close()
+
+    if missing_tables:
+        exit_code = 5
+    if truncated_tables:
+        exit_code = 6 if not missing_tables else exit_code  # 5 wins; document precedence
+    return exit_code
 
 
 def parse_whitelist(path):
