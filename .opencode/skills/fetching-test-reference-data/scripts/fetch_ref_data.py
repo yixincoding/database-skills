@@ -4,6 +4,9 @@ into H2-compatible INSERT files for SpringBoot e2e tests.
 See SKILL.md for the agent workflow that drives this script.
 """
 import argparse
+import datetime
+import decimal
+import math
 import os
 
 
@@ -55,6 +58,33 @@ def detect_odbc_driver():
         if d == target:
             return d
     return None
+
+
+def format_value(val):
+    """Format a single Python value (as returned by pyodbc) as an H2 SQL literal."""
+    if val is None:
+        return "NULL"
+    if isinstance(val, bool):
+        return "TRUE" if val else "FALSE"
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        if math.isnan(val) or math.isinf(val):
+            return "NULL"
+        return repr(val)
+    if isinstance(val, decimal.Decimal):
+        return str(val)
+    if isinstance(val, (bytes, bytearray)):
+        return "X'" + bytes(val).hex() + "'"
+    if isinstance(val, datetime.datetime):
+        return "'" + val.strftime("%Y-%m-%d %H:%M:%S") + "'"
+    if isinstance(val, datetime.date):
+        return "'" + val.isoformat() + "'"
+    if isinstance(val, datetime.time):
+        return "'" + val.strftime("%H:%M:%S") + "'"
+    if isinstance(val, str):
+        return "'" + val.replace("'", "''") + "'"
+    return "'" + str(val).replace("'", "''") + "'"
 
 
 def _build_parser():
