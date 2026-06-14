@@ -60,16 +60,30 @@ def main(argv=None):
     raise NotImplementedError("real fetch not implemented yet")
 
 
-def parse_whitelist(path):  # STUB — replaced by full impl in Task 3
+def parse_whitelist(path):
+    """Parse a whitelist file into [(table, where_or_None), ...].
+
+    Each non-comment, non-blank line is either:
+      table_name
+      table_name:WHERE <sql>
+
+    A WHERE suffix must start with the literal token WHERE (case-insensitive).
+    """
     entries = []
     with open(path) as fh:
-        for raw in fh:
+        for lineno, raw in enumerate(fh, 1):
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
             if ":" in line:
                 table, rest = line.split(":", 1)
-                entries.append((table.strip(), rest.strip()))
+                table = table.strip()
+                rest = rest.strip()
+                if not rest.upper().startswith("WHERE"):
+                    raise ValueError(
+                        f"whitelist line {lineno}: expected WHERE after ':', got {rest!r}"
+                    )
+                entries.append((table, rest))
             else:
                 entries.append((line, None))
     return entries
